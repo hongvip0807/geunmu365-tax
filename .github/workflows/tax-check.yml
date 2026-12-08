@@ -1,0 +1,237 @@
+name: Tax Law Auto Check
+
+on:
+  schedule:
+    - cron: '0 0 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: tax-law-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check Tax Law Updates
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import base64
+          import hashlib
+          import urllib.request
+          import urllib.parse
+          import urllib.error
+          import xml.etree.ElementTree as ET
+
+          key = os.environ.get("DATA_GO_KR_KEY", "").strip()
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["REPO"]
+
+          if not key:
+              raise SystemExit("FAIL: API secret missing")
+
+          targets = [
+              "소득세법",
+              "조세특례제한법",
+              "지방세법"
+          ]
+
+          fields = [
+              "법령명한글",
+              "법령ID",
+              "법령일련번호",
+              "공포일자",
+              "공포번호",
+              "시행일자",
+              "제개정구분명"
+          ]
+
+          def github(path, method="GET", data=None,
+                     allow_missing=False):
+              body = None
+              if data is not None:
+                  body = json.dumps(data).encode("utf-8")
+
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/" + repo + path,
+                  data=body,
+                  method=method,
+                  headers={
+                      "Authorization": "Bearer " + token,
+                      "Accept": "application/vnd.github+json",
+                      "Content-Type": "application/json",
+                      "User-Agent": "Geunmu365-Tax"
+                  }
+              )
+
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      return json.load(r)
+              except urllib.error.HTTPError as e:
+                  if allow_missing and e.code == 404:
+                      return None
+                  raise SystemExit("GitHub HTTP error: " + str(e.code))
+
+          current = {}
+
+          for target in targets:
+              params = urllib.parse.urlencode({
+                  "serviceKey": key,
+                  "target": "law",
+                  "query": target,
+                  "numOfRows": 100,
+                  "pageNo": 1
+              })
+
+              url = (
+                  "https://apis.data.go.kr/1170000/law/"
+                  "lawSearchList.do?" + params
+              )
+
+              try:
+                  with urllib.request.urlopen(url, timeout=30) as r:
+                      root = ET.fromstring(r.read())
+              except Exception as e:
+                  raise SystemExit("API error: " + type(e).__name__)
+
+              if root.findtext(".//resultCode") != "00":
+                  raise SystemExit("FAIL: Law API returned an error")
+
+              expected = [
+                  target,
+                  target + " 시행령",
+                  target + " 시행규칙"
+              ]
+
+              rows = []
+
+              for law in root.findall(".//law"):
+                  item = {
+                      f: law.findtext(f, "").strip()
+                      for f in fields
+                  }
+
+                  if item["법령명한글"] in expected:
+                      rows.append(item)
+
+              names = {r["법령명한글"] for r in rows}
+
+              if not set(expected).issubset(names):
+                  raise SystemExit("FAIL: Incomplete data: " + target)
+
+              current[target] = sorted(
+                  rows,
+                  key=lambda r: tuple(r[f] for f in fields)
+              )
+
+              print("Checked:", target, len(rows))
+
+          path = "/contents/monitor/law-versions.json"
+
+          saved = github(
+              path + "?ref=main",
+              allow_missing=True
+          )
+
+          old = None
+
+          if saved:
+              old = json.loads(
+                  base64.b64decode(saved["content"])
+              )
+
+          if old == current:
+              print("SUCCESS: No law changes")
+              raise SystemExit(0)
+
+          if old is not None:
+              changed = [
+                  name for name in targets
+                  if old.get(name) != current.get(name)
+              ]
+
+              digest = hashlib.sha256(
+                  json.dumps(
+                      [old, current],
+                      sort_keys=True
+                  ).encode("utf-8")
+              ).hexdigest()[:12]
+
+              title = "세법 변경 확인 [" + digest + "]"
+
+              body = (
+                  "다음 법령의 등록 정보가 변경되었습니다.\n\n"
+                  + "\n".join("- " + n for n in changed)
+                  + "\n\n국가법령정보센터 및 국세청 공식 자료를 "
+                    "확인한 후 연말정산 계산 기준을 검토하세요."
+                  + "\n\n출처: 법제처 국가법령정보 공유서비스"
+                  + "\nhttps://www.data.go.kr/data/15000115/openapi.do"
+                  + "\n\n계산공식은 자동 변경하지 않았습니다."
+                  + "\n\n기존 정보:\n```json\n"
+                  + json.dumps(
+                      {n: old.get(n) for n in changed},
+                      ensure_ascii=False,
+                      indent=2
+                  )
+                  + "\n```\n\n변경 정보:\n```json\n"
+                  + json.dumps(
+                      {n: current[n] for n in changed},
+                      ensure_ascii=False,
+                      indent=2
+                  )
+                  + "\n```"
+              )
+
+              issues = github(
+                  "/issues?state=all&per_page=100"
+              )
+
+              if not any(i.get("title") == title for i in issues):
+                  github(
+                      "/issues",
+                      "POST",
+                      {
+                          "title": title,
+                          "body": body,
+                          "assignees": [repo.split("/")[0]]
+                      }
+                  )
+
+              print("SUCCESS: Law change detected")
+
+          content = base64.b64encode(
+              json.dumps(
+                  current,
+                  ensure_ascii=False,
+                  indent=2
+              ).encode("utf-8")
+          ).decode("ascii")
+
+          payload = {
+              "message": "Update tax law monitoring data",
+              "content": content,
+              "branch": "main"
+          }
+
+          if saved:
+              payload["sha"] = saved["sha"]
+
+          github(path, "PUT", payload)
+
+          if old is None:
+              print("SUCCESS: Initial law data saved")
+          else:
+              print("SUCCESS: Updated monitoring data saved")
+          PY
