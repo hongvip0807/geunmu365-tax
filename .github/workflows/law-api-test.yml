@@ -21,37 +21,83 @@ jobs:
           import json
           import urllib.request
           import urllib.parse
+          import urllib.error
 
           key = os.environ.get("LAW_API_OC", "").strip()
 
           if not key:
               raise SystemExit("FAIL: API secret missing")
 
+          print("API secret: OK")
+
           params = urllib.parse.urlencode({
               "OC": key,
               "target": "law",
               "type": "JSON",
+              "search": 1,
               "query": "소득세법",
-              "display": 20
+              "display": 100
           })
 
           url = "https://www.law.go.kr/DRF/lawSearch.do?" + params
 
           try:
-              with urllib.request.urlopen(url, timeout=30) as response:
-                  data = json.load(response)
+              request = urllib.request.Request(
+                  url,
+                  headers={"User-Agent": "Geunmu365-Tax/1.0"}
+              )
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  print("HTTP status:", response.status)
+                  print("Content type:", response.headers.get("Content-Type"))
+                  raw = response.read().decode("utf-8-sig")
+          except urllib.error.HTTPError as e:
+              raise SystemExit("FAIL: HTTP " + str(e.code))
           except Exception as e:
               raise SystemExit("FAIL: " + type(e).__name__)
 
-          result = data.get("LawSearch", {})
+          try:
+              data = json.loads(raw)
+          except Exception:
+              raise SystemExit("FAIL: Invalid JSON response")
+
+          if not isinstance(data, dict):
+              raise SystemExit("FAIL: Unexpected JSON format")
+
+          print("Response keys:", str(list(data.keys())).replace(key, "***"))
+
+          result = data.get("LawSearch", data)
+
+          if not isinstance(result, dict):
+              raise SystemExit("FAIL: Unexpected result format")
+
+          print("Result keys:", str(list(result.keys())).replace(key, "***"))
+          print("Total count:", result.get("totalCnt", "Unknown"))
+
           laws = result.get("law", [])
 
           if isinstance(laws, dict):
               laws = [laws]
 
-          if not any(x.get("법령명한글") == "소득세법" for x in laws):
-              raise SystemExit("FAIL: No matching law data")
+          if not isinstance(laws, list):
+              laws = []
 
-          print("SUCCESS: Law API connected")
-          print("소득세법 조회 성공")
+          found = False
+
+          for law in laws:
+              if not isinstance(law, dict):
+                  continue
+              name = str(law.get("법령명한글", ""))
+              print("Law:", name.replace(key, "***"))
+              if name.strip() == "소득세법":
+                  found = True
+
+          if found:
+              print("SUCCESS: Law API connected")
+              print("소득세법 조회 성공")
+          else:
+              for word in ["인증", "승인", "권한", "IP", "차단", "제한", "오류"]:
+                  if word.lower() in raw.lower():
+                      print("Diagnostic keyword:", word)
+
+              raise SystemExit("FAIL: No matching law data")
           PY
