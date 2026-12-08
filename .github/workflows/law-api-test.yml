@@ -19,85 +19,55 @@ jobs:
           python3 - <<'PY'
           import os
           import json
+          import re
           import urllib.request
           import urllib.parse
-          import urllib.error
 
           key = os.environ.get("LAW_API_OC", "").strip()
 
           if not key:
               raise SystemExit("FAIL: API secret missing")
 
-          print("API secret: OK")
-
           params = urllib.parse.urlencode({
               "OC": key,
               "target": "law",
               "type": "JSON",
-              "search": 1,
               "query": "소득세법",
-              "display": 100
+              "display": 20
           })
 
           url = "https://www.law.go.kr/DRF/lawSearch.do?" + params
 
           try:
-              request = urllib.request.Request(
-                  url,
-                  headers={"User-Agent": "Geunmu365-Tax/1.0"}
-              )
-              with urllib.request.urlopen(request, timeout=30) as response:
-                  print("HTTP status:", response.status)
-                  print("Content type:", response.headers.get("Content-Type"))
-                  raw = response.read().decode("utf-8-sig")
-          except urllib.error.HTTPError as e:
-              raise SystemExit("FAIL: HTTP " + str(e.code))
+              with urllib.request.urlopen(url, timeout=30) as response:
+                  print("HTTP:", response.status)
+                  data = json.load(response)
           except Exception as e:
               raise SystemExit("FAIL: " + type(e).__name__)
 
-          try:
-              data = json.loads(raw)
-          except Exception:
-              raise SystemExit("FAIL: Invalid JSON response")
-
           if not isinstance(data, dict):
-              raise SystemExit("FAIL: Unexpected JSON format")
+              raise SystemExit("FAIL: Unexpected response")
 
-          print("Response keys:", str(list(data.keys())).replace(key, "***"))
+          def safe(value):
+              value = str(value)
+              value = value.replace(key, "***")
+              value = value.replace(
+                  urllib.parse.quote_plus(key), "***"
+              )
+              return re.sub(r'https?://\S+', '[URL hidden]', value)
 
-          result = data.get("LawSearch", data)
+          if "msg" in data:
+              print("SERVER RESULT:", safe(data.get("result")))
+              print("SERVER MESSAGE:", safe(data.get("msg")))
 
-          if not isinstance(result, dict):
-              raise SystemExit("FAIL: Unexpected result format")
-
-          print("Result keys:", str(list(result.keys())).replace(key, "***"))
-          print("Total count:", result.get("totalCnt", "Unknown"))
-
+          result = data.get("LawSearch", {})
           laws = result.get("law", [])
 
           if isinstance(laws, dict):
               laws = [laws]
 
-          if not isinstance(laws, list):
-              laws = []
-
-          found = False
-
-          for law in laws:
-              if not isinstance(law, dict):
-                  continue
-              name = str(law.get("법령명한글", ""))
-              print("Law:", name.replace(key, "***"))
-              if name.strip() == "소득세법":
-                  found = True
-
-          if found:
+          if any(x.get("법령명한글") == "소득세법" for x in laws):
               print("SUCCESS: Law API connected")
-              print("소득세법 조회 성공")
           else:
-              for word in ["인증", "승인", "권한", "IP", "차단", "제한", "오류"]:
-                  if word.lower() in raw.lower():
-                      print("Diagnostic keyword:", word)
-
-              raise SystemExit("FAIL: No matching law data")
+              raise SystemExit("FAIL: Law data unavailable")
           PY
