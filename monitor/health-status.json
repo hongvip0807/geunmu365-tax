@@ -1,0 +1,9 @@
+{
+  "app": "geunmu365",
+  "status": "success",
+  "source": "Tax Law Auto Check",
+  "lastRecordedAt": "2026-12-08T21:03:52.461805+09:00",
+  "recordIntervalDays": 30,
+  "sourceRunId": 48055768278,
+  "sourceRunUpdatedAt": "2026-12-08T12:03:46Z"
+}
