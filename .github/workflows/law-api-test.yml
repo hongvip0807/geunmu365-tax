@@ -1,0 +1,57 @@
+name: Law API Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Test Law API
+        env:
+          LAW_API_OC: ${{ secrets.LAW_API_OC }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import urllib.request
+          import urllib.parse
+
+          key = os.environ.get("LAW_API_OC", "").strip()
+
+          if not key:
+              raise SystemExit("FAIL: API secret missing")
+
+          params = urllib.parse.urlencode({
+              "OC": key,
+              "target": "law",
+              "type": "JSON",
+              "query": "소득세법",
+              "display": 20
+          })
+
+          url = "https://www.law.go.kr/DRF/lawSearch.do?" + params
+
+          try:
+              with urllib.request.urlopen(url, timeout=30) as response:
+                  data = json.load(response)
+          except Exception as e:
+              raise SystemExit("FAIL: " + type(e).__name__)
+
+          result = data.get("LawSearch", {})
+          laws = result.get("law", [])
+
+          if isinstance(laws, dict):
+              laws = [laws]
+
+          if not any(x.get("법령명한글") == "소득세법" for x in laws):
+              raise SystemExit("FAIL: No matching law data")
+
+          print("SUCCESS: Law API connected")
+          print("소득세법 조회 성공")
+          PY
