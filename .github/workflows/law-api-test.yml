@@ -22,31 +22,25 @@ jobs:
           import re
           import urllib.request
           import urllib.parse
+          import urllib.error
 
           key = os.environ.get("LAW_API_OC", "").strip()
 
           if not key:
               raise SystemExit("FAIL: API secret missing")
 
+          print("API secret: OK")
+
           params = urllib.parse.urlencode({
               "OC": key,
               "target": "law",
               "type": "JSON",
               "query": "소득세법",
-              "display": 20
+              "display": 20,
+              "page": 1
           })
 
           url = "https://www.law.go.kr/DRF/lawSearch.do?" + params
-
-          try:
-              with urllib.request.urlopen(url, timeout=30) as response:
-                  print("HTTP:", response.status)
-                  data = json.load(response)
-          except Exception as e:
-              raise SystemExit("FAIL: " + type(e).__name__)
-
-          if not isinstance(data, dict):
-              raise SystemExit("FAIL: Unexpected response")
 
           def safe(value):
               value = str(value)
@@ -54,11 +48,49 @@ jobs:
               value = value.replace(
                   urllib.parse.quote_plus(key), "***"
               )
-              return re.sub(r'https?://\S+', '[URL hidden]', value)
+              return re.sub(
+                  r'https?://\S+', '[URL hidden]', value
+              )
+
+          try:
+              request = urllib.request.Request(
+                  url,
+                  headers={
+                      "User-Agent": "Mozilla/5.0",
+                      "Accept": "application/json"
+                  }
+              )
+
+              with urllib.request.urlopen(
+                  request, timeout=30
+              ) as response:
+                  print("HTTP:", response.status)
+                  print(
+                      "Content type:",
+                      response.headers.get("Content-Type")
+                  )
+                  raw = response.read().decode("utf-8-sig")
+
+              data = json.loads(raw)
+
+          except urllib.error.HTTPError as e:
+              raise SystemExit("FAIL: HTTP " + str(e.code))
+
+          except Exception as e:
+              raise SystemExit("FAIL: " + type(e).__name__)
+
+          if not isinstance(data, dict):
+              raise SystemExit("FAIL: Unexpected response")
 
           if "msg" in data:
-              print("SERVER RESULT:", safe(data.get("result")))
-              print("SERVER MESSAGE:", safe(data.get("msg")))
+              print(
+                  "SERVER RESULT:",
+                  safe(data.get("result"))
+              )
+              print(
+                  "SERVER MESSAGE:",
+                  safe(data.get("msg"))
+              )
 
           result = data.get("LawSearch", {})
           laws = result.get("law", [])
@@ -66,8 +98,23 @@ jobs:
           if isinstance(laws, dict):
               laws = [laws]
 
-          if any(x.get("법령명한글") == "소득세법" for x in laws):
+          print("Total count:", result.get("totalCnt", "Unknown"))
+
+          found = False
+
+          for law in laws:
+              if not isinstance(law, dict):
+                  continue
+
+              name = str(law.get("법령명한글", "")).strip()
+              print("Law:", safe(name))
+
+              if name == "소득세법":
+                  found = True
+
+          if found:
               print("SUCCESS: Law API connected")
+              print("소득세법 조회 성공")
           else:
               raise SystemExit("FAIL: Law data unavailable")
           PY
